@@ -1,3 +1,5 @@
+const cors = require("cors");
+
 // Import Express framework
 const express = require("express");
 
@@ -7,6 +9,18 @@ const mongoose = require("mongoose");
 // Import Task model
 const Task = require("./models/Task");
 
+// Import User model
+const User = require("./models/User");
+
+// Import bcrypt
+const bcrypt = require("bcryptjs");
+
+// Import JWT
+const jwt = require("jsonwebtoken");
+
+// Import authentication middleware
+const auth = require("./middleware/auth");
+
 // Load environment variables
 require("dotenv").config();
 
@@ -15,6 +29,9 @@ const app = express();
 
 // Middleware to parse JSON data
 app.use(express.json());
+
+// Enable CORS
+app.use(cors());
 
 // Connect to MongoDB Atlas
 mongoose
@@ -26,13 +43,151 @@ mongoose
     console.log(err);
   });
 
-// Home Route
+// ==========================================
+// HOME ROUTE
+// ==========================================
+
 app.get("/", (req, res) => {
   res.send("Task Manager API is Running...");
 });
 
-// Create a new task
-app.post("/tasks", async (req, res) => {
+// ==========================================
+// REGISTER USER
+// POST /register
+// ==========================================
+
+app.post("/register", async (req, res) => {
+  try {
+    const { email, password } = req.body;
+
+    // Validate required fields
+    if (!email || !password) {
+      return res.status(400).json({
+        error: "Email and password are required",
+      });
+    }
+
+    // Check password length
+    if (password.length < 6) {
+      return res.status(400).json({
+        error: "Password must be at least 6 characters",
+      });
+    }
+
+    // Check if user already exists
+    const existingUser = await User.findOne({
+      email: email.toLowerCase(),
+    });
+
+    if (existingUser) {
+      return res.status(409).json({
+        error: "User already exists",
+      });
+    }
+
+    // Hash password using bcrypt
+    const hashedPassword = await bcrypt.hash(
+      password,
+      10
+    );
+
+    // Create user
+    const user = await User.create({
+      email: email.toLowerCase(),
+      password: hashedPassword,
+    });
+
+    // Return user information without password
+    res.status(201).json({
+      message: "User registered successfully",
+      user: {
+        id: user._id,
+        email: user.email,
+      },
+    });
+
+  } catch (err) {
+    console.error(err);
+
+    res.status(500).json({
+      error: "Failed to register user",
+    });
+  }
+});
+
+// ==========================================
+// LOGIN USER
+// POST /login
+// ==========================================
+
+app.post("/login", async (req, res) => {
+  try {
+    const { email, password } = req.body;
+
+    // Validate required fields
+    if (!email || !password) {
+      return res.status(400).json({
+        error: "Email and password are required",
+      });
+    }
+
+    // Find user by email
+    const user = await User.findOne({
+      email: email.toLowerCase(),
+    });
+
+    // Check if user exists
+    if (!user) {
+      return res.status(401).json({
+        error: "Invalid email or password",
+      });
+    }
+
+    // Compare password with hashed password
+    const isMatch = await bcrypt.compare(
+      password,
+      user.password
+    );
+
+    // Check password
+    if (!isMatch) {
+      return res.status(401).json({
+        error: "Invalid email or password",
+      });
+    }
+
+    // Generate JWT token
+    const token = jwt.sign(
+      {
+        id: user._id,
+      },
+      process.env.JWT_SECRET,
+      {
+        expiresIn: "1h",
+      }
+    );
+
+    // Return token
+    res.status(200).json({
+      message: "Login successful",
+      token: token,
+    });
+
+  } catch (err) {
+    console.error(err);
+
+    res.status(500).json({
+      error: "Failed to login",
+    });
+  }
+});
+
+// ==========================================
+// CREATE TASK
+// POST /tasks
+// ==========================================
+
+app.post("/tasks", auth, async (req, res) => {
   try {
     // Save task into MongoDB
     const task = await Task.create(req.body);
@@ -48,8 +203,12 @@ app.post("/tasks", async (req, res) => {
   }
 });
 
-// Get all tasks
-app.get("/tasks", async (req, res) => {
+// ==========================================
+// GET ALL TASKS
+// GET /tasks
+// ==========================================
+
+app.get("/tasks", auth, async (req, res) => {
   try {
     // Fetch all tasks
     const tasks = await Task.find();
@@ -65,14 +224,20 @@ app.get("/tasks", async (req, res) => {
   }
 });
 
-// Update task by ID
-app.put("/tasks/:id", async (req, res) => {
+// ==========================================
+// UPDATE TASK
+// PUT /tasks/:id
+// ==========================================
+
+app.put("/tasks/:id", auth, async (req, res) => {
   try {
     // Find task and update it
     const task = await Task.findByIdAndUpdate(
       req.params.id,
       req.body,
-      { new: true }
+      {
+        new: true,
+      }
     );
 
     // Check if task exists
@@ -93,33 +258,42 @@ app.put("/tasks/:id", async (req, res) => {
   }
 });
 
-// Delete task by ID
-app.delete("/tasks/:id", async (req, res) => {
-  try {
-    // Find task and delete it
-    const task = await Task.findByIdAndDelete(req.params.id);
+// ==========================================
+// DELETE TASK
+// DELETE /tasks/:id
+// ==========================================
 
-    // Check if task exists
+app.delete("/tasks/:id", auth, async (req, res) => {
+  try {
+    // Find the task and remove it from MongoDB
+    const task = await Task.findByIdAndDelete(
+      req.params.id
+    );
+
+    // Check if the task exists
     if (!task) {
       return res.status(404).json({
         error: "Task not found",
       });
     }
 
-    // Return success message
+    // Return successful deletion message
     res.status(200).json({
       message: "Task deleted successfully",
     });
 
   } catch (err) {
-    // Return server error
+    // Handle server errors
     res.status(500).json({
       error: err.message,
     });
   }
 });
 
-// Global error handling middleware
+// ==========================================
+// GLOBAL ERROR HANDLING MIDDLEWARE
+// ==========================================
+
 app.use((err, req, res, next) => {
   // Print error in console
   console.error(err.stack);
@@ -130,10 +304,12 @@ app.use((err, req, res, next) => {
   });
 });
 
-// Set server port
+// ==========================================
+// START SERVER
+// ==========================================
+
 const PORT = process.env.PORT || 5000;
 
-// Start Express server
 app.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
 });
